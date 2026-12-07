@@ -465,6 +465,12 @@
   "height": 501,
   "small": "/images/projects/ageing-better-neter-data-hub/thumbnail.small.mp4"
  },
+ "/images/projects/voyage-of-the-argo/thumbnail.mp4": {
+  "src": "/images/projects/voyage-of-the-argo/thumbnail.webp",
+  "width": 800,
+  "height": 450,
+  "small": "/images/projects/voyage-of-the-argo/thumbnail.small.mp4"
+ },
  "/images/projects/bupa-driving-claims/thumbnail.mp4": {
   "src": "/images/projects/bupa-driving-claims/thumbnail.webp",
   "width": 600,
