@@ -4,12 +4,14 @@
 // same DOM and toggles the same `fluidbox--*` classes, so the existing styles in styles/_plugins.scss
 // drive the animation exactly as before.
 //
-// While an image is open, the arrow keys and the two buttons at the sides of the screen show the
-// previous or next image of the same gallery, and Escape closes it.
+// An open image fills the screen edge to edge in width or height. While it is open, the arrow keys and
+// the two buttons at the sides of the screen show the previous or next image of the same gallery, and
+// Escape closes it.
 
 const STACK_INDEX = 1000;
 const STACK_INDEX_DELTA = 10;
-const VIEWPORT_FILL = 0.95;
+/** How long the mouse rests before the buttons and the pointer leave the open image, in ms. */
+const IDLE_AFTER = 1000;
 const RESIZE_THROTTLE = 500;
 
 const viewport = { w: 0, h: 0 };
@@ -67,6 +69,47 @@ function onKey(event) {
 	event.preventDefault();
 }
 
+// - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - - Idle mouse
+//
+// After a second without the mouse moving, the class `fluidbox-idle` on <html> hides the buttons and
+// the pointer, so only the image is left; moving the mouse brings them back. On a touch screen there
+// is no mouse to bring them back, so they stay.
+
+let idleTimer;
+let touch = false;
+const last = { x: -1, y: -1 };
+
+function setIdle(on) {
+	document.documentElement.classList.toggle('fluidbox-idle', on);
+}
+
+/** Shows the buttons and the pointer, and hides them again after a second of rest. */
+function wake() {
+	clearTimeout(idleTimer);
+	setIdle(false);
+	if (!current || touch) return;
+	idleTimer = setTimeout(() => {
+		// not while a button has the keyboard focus: it would disappear under the user's hands
+		if (current && !nav?.querySelector(':focus-visible')) setIdle(true);
+	}, IDLE_AFTER);
+}
+
+function rest() {
+	clearTimeout(idleTimer);
+	setIdle(false);
+}
+
+/** @param {PointerEvent} event */
+function onPointer(event) {
+	touch = event.pointerType === 'touch';
+	// Chrome sends a pointermove when the page scrolls or changes under a resting mouse: only a
+	// real move, to a new place, counts
+	if (event.type === 'pointermove' && event.clientX === last.x && event.clientY === last.y) return;
+	last.x = event.clientX;
+	last.y = event.clientY;
+	if (current) wake();
+}
+
 /** Applies style changes at once, without the CSS transitions they would start. */
 function instantly(elements, change) {
 	for (const el of elements) el.style.transition = 'none';
@@ -102,7 +145,8 @@ function throttle(delay, fn) {
 	};
 }
 
-const truncate = (n) => parseInt(100 * n) / 100;
+// four decimals: two (as Fluidbox had) left the zoomed image a few pixels short of the screen's edges
+const round = (n) => Math.round(10000 * n) / 10000;
 const escapeUrl = (url) =>
 	url.replace(/"/g, '%22').replace(/'/g, '%27').replace(/\(/g, '%28').replace(/\)/g, '%29');
 // Fluidbox refuses to open URLs that contain whitespace or a plus sign.
@@ -176,7 +220,10 @@ export function lightbox(link) {
 		ghost.style.left = `${left}px`;
 	}
 
-	/** Scale and move the ghost so the image fills the viewport. */
+	/**
+	 * Scale and move the ghost so the image fills the viewport: edge to edge in width or in height,
+	 * whichever it meets first, also when the file is smaller than the screen.
+	 */
 	function compute() {
 		const { natW, natH, w, h } = thumb;
 		const imageRatio = natW / natH;
@@ -184,13 +231,11 @@ export function lightbox(link) {
 
 		let scaleX, scaleY, scale;
 		if (viewportRatio > imageRatio) {
-			const height = natH < viewport.h ? natH : viewport.h * VIEWPORT_FILL;
-			scaleY = height / h;
+			scaleY = viewport.h / h;
 			scaleX = (natW * ((h * scaleY) / natH)) / w;
 			scale = scaleY;
 		} else {
-			const width = natW < viewport.w ? natW : viewport.w * VIEWPORT_FILL;
-			scaleX = width / w;
+			scaleX = viewport.w / w;
 			scaleY = (natH * ((w * scaleX) / natW)) / h;
 			scale = scaleX;
 		}
@@ -199,7 +244,7 @@ export function lightbox(link) {
 		const wrapOffset = offset(wrap);
 		const y = window.scrollY - imgOffset.top + 0.5 * (h * (scale - 1)) + 0.5 * (viewport.h - h * scale);
 		const x = 0.5 * (w * (scale - 1)) + 0.5 * (viewport.w - w * scale) - imgOffset.left;
-		const transform = `translate(${truncate(x)}px,${truncate(y)}px) scale(${truncate(scaleX)},${truncate(scaleY)})`;
+		const transform = `translate(${round(x)}px,${round(y)}px) scale(${round(scaleX)},${round(scaleY)})`;
 
 		ghost.style.transform = transform;
 		ghost.style.top = `${imgOffset.top - wrapOffset.top}px`;
@@ -214,6 +259,7 @@ export function lightbox(link) {
 	function open({ instant = false } = {}) {
 		state = 1;
 		current = api;
+		if (!instant) wake();
 		if (onCloseEnd) {
 			ghost.removeEventListener('transitionend', onCloseEnd);
 			onCloseEnd = null;
@@ -285,7 +331,10 @@ export function lightbox(link) {
 		if (!state) return;
 		state = 0;
 		if (current === api) current = null;
-		if (!instant) showNav(false);
+		if (!instant) {
+			showNav(false);
+			rest();
+		}
 
 		link.classList.remove('fluidbox--opened', 'fluidbox--loaded', 'fluidbox--loading');
 		link.classList.add('fluidbox--closed');
@@ -340,11 +389,36 @@ export function lightbox(link) {
 		else open();
 	}
 
-	const onResize = throttle(RESIZE_THROTTLE, () => {
+	const isOpen = () => link.classList.contains('fluidbox--opened');
+	const update = () => {
 		measureViewport();
 		measure();
-		if (link.classList.contains('fluidbox--opened')) compute();
-	});
+		if (isOpen()) compute();
+	};
+
+	// After a resize the page keeps moving for a while: the gallery grid waits 100 ms before it moves
+	// its images, and the layout eases into place. An open image is centred again on every frame until
+	// its place in the page has stopped moving, so it does not end up off the screen.
+	let following = 0;
+	function follow() {
+		cancelAnimationFrame(following);
+		const until = performance.now() + 2000;
+		let before = '';
+		let still = 0;
+		const tick = () => {
+			if (destroyed || !isOpen()) return;
+			instantly([ghost, loader], update);
+			const r = img.getBoundingClientRect();
+			const now = [r.left, r.top, r.width, r.height, window.scrollY].join();
+			still = now === before ? still + 1 : 0;
+			before = now;
+			if (still < 10 && performance.now() < until) following = requestAnimationFrame(tick);
+		};
+		following = requestAnimationFrame(tick);
+	}
+
+	const throttled = throttle(RESIZE_THROTTLE, () => !destroyed && update());
+	const onResize = () => (isOpen() ? follow() : throttled());
 
 	let isReady = false;
 	function ready() {
@@ -364,7 +438,11 @@ export function lightbox(link) {
 		isReady: () => isReady,
 		isOpened: () => link.classList.contains('fluidbox--opened')
 	};
-	if (!instances.size) document.addEventListener('keydown', onKey);
+	if (!instances.size) {
+		document.addEventListener('keydown', onKey);
+		document.addEventListener('pointermove', onPointer, { passive: true });
+		document.addEventListener('pointerdown', onPointer, { capture: true, passive: true });
+	}
 	instances.set(link, api);
 
 	const size = getComputedStyle(img);
@@ -382,9 +460,12 @@ export function lightbox(link) {
 		if (current === api) {
 			current = null;
 			showNav(false);
+			rest();
 		}
 		if (!instances.size) {
 			document.removeEventListener('keydown', onKey);
+			document.removeEventListener('pointermove', onPointer);
+			document.removeEventListener('pointerdown', onPointer, { capture: true });
 			nav?.remove();
 			nav = null;
 		}

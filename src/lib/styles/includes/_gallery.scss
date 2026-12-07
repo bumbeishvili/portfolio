@@ -208,7 +208,7 @@
 	background: rgba($text-dark-color, 0.55);
 	color: #fff;
 	cursor: pointer;
-	@include transition(background 0.2s ease-in-out);
+	transition: background 0.2s ease-in-out, opacity 0.3s ease-in-out, visibility 0s;
 
 	&:hover,
 	&:focus-visible {
@@ -238,5 +238,22 @@
 
 	@include mq(tabletp) {
 		right: 24px;
+	}
+}
+
+// After a second without the mouse moving (lightbox.js), only the image is left: the buttons fade
+// out and the pointer goes. Moving the mouse brings both back.
+
+html.fluidbox-idle {
+
+	.fluidbox__nav__button {
+		opacity: 0;
+		visibility: hidden;
+		transition: opacity 0.3s ease-in-out, visibility 0s 0.3s;
+	}
+
+	.fluidbox__overlay,
+	.fluidbox__ghost {
+		cursor: none;
 	}
 }
