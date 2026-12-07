@@ -63,6 +63,9 @@ folder to the root `.gitignore`, as the two hidden projects are now.
 | `vid/stills.js` | Replays the scenario without the cursor and keeps the screenshots that differ most. |
 | `vid/recorder.js` | The recorder both of them use. |
 
+Record with `CHANNEL` unset, because with `CHANNEL=chrome` the captured frames stop 87 px short of
+the window height. Playwright's own Chromium captures the whole window and still draws WebGL on the GPU.
+
 ## Dates and tags
 
 | Script | What it does |
