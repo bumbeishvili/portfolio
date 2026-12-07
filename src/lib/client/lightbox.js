@@ -3,6 +3,9 @@
 // This is a dependency-free port of Fluidbox 2 (the jQuery plugin the Jekyll theme used). It builds the
 // same DOM and toggles the same `fluidbox--*` classes, so the existing styles in styles/_plugins.scss
 // drive the animation exactly as before.
+//
+// While an image is open, the arrow keys and the two buttons at the sides of the screen show the
+// previous or next image of the same gallery, and Escape closes it.
 
 const STACK_INDEX = 1000;
 const STACK_INDEX_DELTA = 10;
@@ -10,8 +13,67 @@ const VIEWPORT_FILL = 0.95;
 const RESIZE_THROTTLE = 500;
 
 const viewport = { w: 0, h: 0 };
-const instances = new Set();
+/** @type {Map<HTMLAnchorElement, any>} each zoomable link and its controls */
+const instances = new Map();
 let count = 0;
+/** The image that is open or loading to open. */
+let current = null;
+/** The previous and next buttons, made the first time an image in a gallery opens. */
+let nav = null;
+
+const chevron = (points) =>
+	`<svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true"><polyline points="${points}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+
+function showNav(visible) {
+	if (visible && !nav) {
+		nav = document.createElement('div');
+		nav.className = 'fluidbox__nav';
+		for (const [dir, label, points] of [
+			[-1, 'Previous image', '15 5 8 12 15 19'],
+			[1, 'Next image', '9 5 16 12 9 19']
+		]) {
+			const button = document.createElement('button');
+			button.type = 'button';
+			button.className = `fluidbox__nav__button fluidbox__nav__button--${dir < 0 ? 'prev' : 'next'}`;
+			button.setAttribute('aria-label', label);
+			button.innerHTML = chevron(points);
+			button.addEventListener('click', () => step(dir));
+			nav.append(button);
+		}
+		document.body.append(nav);
+	}
+	if (nav) nav.hidden = !visible;
+}
+
+/** Shows the image `dir` places after (1) or before (-1) the open one, going round at the ends. */
+function step(dir) {
+	const from = current;
+	if (!from) return;
+	const links = from.siblings();
+	if (links.length < 2) return;
+	const index = links.indexOf(from.link);
+	const to = instances.get(links[(index + dir + links.length) % links.length]);
+	from.close({ instant: true });
+	to.open({ instant: true });
+}
+
+/** @param {KeyboardEvent} event */
+function onKey(event) {
+	if (!current || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+	if (event.key === 'Escape') current.close();
+	else if (event.key === 'ArrowRight') step(1);
+	else if (event.key === 'ArrowLeft') step(-1);
+	else return;
+	event.preventDefault();
+}
+
+/** Applies style changes at once, without the CSS transitions they would start. */
+function instantly(elements, change) {
+	for (const el of elements) el.style.transition = 'none';
+	change();
+	void elements[0].offsetWidth; // apply the change before the transitions are back
+	for (const el of elements) el.style.transition = '';
+}
 
 function measureViewport() {
 	viewport.w = document.documentElement.clientWidth;
@@ -145,18 +207,31 @@ export function lightbox(link) {
 		loader.style.transform = transform;
 	}
 
-	function open() {
+	/**
+	 * Zooms the image to fill the screen. `instant` is for arriving from the previous or next image:
+	 * the white overlay is already up, and the image appears in place without zooming.
+	 */
+	function open({ instant = false } = {}) {
 		state = 1;
+		current = api;
 		if (onCloseEnd) {
 			ghost.removeEventListener('transitionend', onCloseEnd);
 			onCloseEnd = null;
 		}
-		for (const other of instances) if (other !== api && other.isOpened()) other.close();
+		for (const other of instances.values()) if (other !== api && other.isOpened()) other.close();
+
+		if (instant) reveal();
 
 		overlay = document.createElement('div');
 		overlay.className = 'fluidbox__overlay';
 		overlay.style.zIndex = -1;
 		wrap.append(overlay);
+		if (instant) {
+			instantly([overlay, wrap], () => {
+				overlay.style.opacity = 1;
+				wrap.style.zIndex = STACK_INDEX + STACK_INDEX_DELTA;
+			});
+		}
 
 		link.classList.remove('fluidbox--closed');
 		link.classList.add('fluidbox--loading');
@@ -170,36 +245,50 @@ export function lightbox(link) {
 
 		// Load the full-size image, then zoom.
 		const full = new Image();
-		full.onload = () => {
-			if (destroyed) return;
+		const loaded = () => {
+			// closed, or another image shown, before this one finished loading
+			if (destroyed || state !== 1) return;
 			link.classList.remove('fluidbox--loading');
 			link.classList.add('fluidbox--opened', 'fluidbox--loaded');
-			wrap.style.zIndex = STACK_INDEX + STACK_INDEX_DELTA;
 			if (unsafeUrl(full.src)) return close({ error: true });
 
-			ghost.style.backgroundImage = `url(${escapeUrl(full.src)})`;
-			thumb.natW = full.naturalWidth;
-			thumb.natH = full.naturalHeight;
-			compute();
-			img.style.opacity = 0;
-			document.querySelectorAll('.fluidbox__overlay').forEach((el) => (el.style.opacity = 1));
+			const zoom = () => {
+				wrap.style.zIndex = STACK_INDEX + STACK_INDEX_DELTA;
+				ghost.style.backgroundImage = `url(${escapeUrl(full.src)})`;
+				thumb.natW = full.naturalWidth;
+				thumb.natH = full.naturalHeight;
+				compute();
+				img.style.opacity = 0;
+				document.querySelectorAll('.fluidbox__overlay').forEach((el) => (el.style.opacity = 1));
+			};
+			if (instant) instantly([ghost, wrap, loader], zoom);
+			else zoom();
+			showNav(siblings().length > 1);
 		};
+		full.onload = loaded;
 		full.onerror = () => close({ error: true });
 		full.src = link.getAttribute('href');
+		// When switching images, one already in the browser's memory (it usually is: the gallery shows the
+		// same file) goes up at once, with no flash of the small one while waiting for the load event.
+		// A click waits for the event, so the overlay gets a frame at nothing and fades in.
+		if (instant && full.complete && full.naturalWidth) {
+			full.onload = null;
+			loaded();
+		}
 	}
 
-	function close({ error = false } = {}) {
+	/**
+	 * Zooms the image back into the page. `instant` is for leaving it for the previous or next image:
+	 * it goes back at once and the overlay stays up for the next one.
+	 */
+	function close({ error = false, instant = false } = {}) {
 		if (!state) return;
 		state = 0;
+		if (current === api) current = null;
+		if (!instant) showNav(false);
 
 		link.classList.remove('fluidbox--opened', 'fluidbox--loaded', 'fluidbox--loading');
 		link.classList.add('fluidbox--closed');
-
-		const { top, left } = thumbPosition();
-		ghost.style.transform = 'translate(0,0) scale(1,1)';
-		ghost.style.top = `${top}px`;
-		ghost.style.left = `${left}px`;
-		loader.style.transform = 'none';
 
 		const closing = overlay;
 		onCloseEnd = () => {
@@ -209,9 +298,40 @@ export function lightbox(link) {
 			closing?.remove();
 			wrap.style.zIndex = STACK_INDEX - STACK_INDEX_DELTA;
 		};
+		const shrink = () => {
+			const { top, left } = thumbPosition();
+			ghost.style.transform = 'translate(0,0) scale(1,1)';
+			ghost.style.top = `${top}px`;
+			ghost.style.left = `${left}px`;
+			loader.style.transform = 'none';
+		};
+
+		if (instant) {
+			instantly([ghost, wrap, loader], () => {
+				shrink();
+				onCloseEnd();
+			});
+			return;
+		}
+		shrink();
 		ghost.addEventListener('transitionend', onCloseEnd, { once: true });
 		if (error) ghost.dispatchEvent(new Event('transitionend'));
 		if (closing) closing.style.opacity = 0;
+	}
+
+	/** Scrolls the page, under the overlay, so this image's place in the gallery is on screen and
+	 * closing it zooms it back to where it can be seen. */
+	function reveal() {
+		const rect = img.getBoundingClientRect();
+		if (rect.top >= 0 && rect.bottom <= viewport.h) return;
+		window.scrollTo(window.scrollX, window.scrollY + rect.top - (viewport.h - rect.height) / 2);
+	}
+
+	/** The zoomable images of this gallery, in page order. */
+	function siblings() {
+		const gallery = link.closest('.gallery__wrap');
+		if (!gallery) return [link];
+		return [...gallery.querySelectorAll('.gallery__item__link')].filter((other) => instances.get(other)?.isReady());
 	}
 
 	function onClick(event) {
@@ -226,16 +346,26 @@ export function lightbox(link) {
 		if (link.classList.contains('fluidbox--opened')) compute();
 	});
 
+	let isReady = false;
 	function ready() {
 		if (destroyed) return;
 		measure();
 		link.addEventListener('click', onClick);
 		link.classList.add('fluidbox--ready');
 		window.addEventListener('resize', onResize);
+		isReady = true;
 	}
 
-	const api = { close, isOpened: () => link.classList.contains('fluidbox--opened') };
-	instances.add(api);
+	const api = {
+		link,
+		open,
+		close,
+		siblings,
+		isReady: () => isReady,
+		isOpened: () => link.classList.contains('fluidbox--opened')
+	};
+	if (!instances.size) document.addEventListener('keydown', onKey);
+	instances.set(link, api);
 
 	const size = getComputedStyle(img);
 	if (parseFloat(size.width) > 0 && parseFloat(size.height) > 0) {
@@ -248,7 +378,16 @@ export function lightbox(link) {
 
 	return () => {
 		destroyed = true;
-		instances.delete(api);
+		instances.delete(link);
+		if (current === api) {
+			current = null;
+			showNav(false);
+		}
+		if (!instances.size) {
+			document.removeEventListener('keydown', onKey);
+			nav?.remove();
+			nav = null;
+		}
 		link.removeEventListener('click', onClick);
 		window.removeEventListener('resize', onResize);
 	};
