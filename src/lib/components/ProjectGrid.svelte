@@ -16,7 +16,7 @@
 	const sections = $derived(groups ?? [{ title: '', projects }]);
 
 	// Most cards have a short looping video as their thumbnail; a few (blog posts) have a still image.
-	const isVideo = (src) => /\.(mp4|webm|mov)$/i.test(src);
+	const isVideo = (src) => /\.(mp4|webm|mov)(\?|$)/i.test(src);
 
 	// The first cards are on screen when the page opens, so their stills are fetched at once.
 	// The rest wait until the visitor scrolls near them.

@@ -12,7 +12,7 @@
 	let { posts, grayCards = false, applause = false } = $props();
 
 	// a card thumbnail is a still image or, like the project cards, a short looping clip
-	const isVideo = (src) => /\.(mp4|webm|mov)$/i.test(src);
+	const isVideo = (src) => /\.(mp4|webm|mov)(\?|$)/i.test(src);
 </script>
 
 <section class="blog">

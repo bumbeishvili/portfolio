@@ -7,6 +7,7 @@ import { renderMarkdown } from './markdown.js';
 // the first frame of each card clip as a small picture: written by tools/gh/posters.js
 import posters from './posters.json';
 import { documentData, person, profilePage } from './structured-data.js';
+import { versioned, versionedHtml } from './versions.js';
 
 // All content lives in src/content/<collection>/*.md: YAML front matter followed by markdown/HTML.
 //
@@ -118,7 +119,9 @@ const docs = everything.filter((doc) => !doc.hidden);
 /** The fields a grid card needs (keeps the page data small). */
 function card({ url, title, subtitle, featured_image, top, date, language }) {
 	// `poster` is the still shown until the clip plays: { src, width, height }, or nothing for a card without one
-	return { url, title, subtitle, featured_image, top, date, language, poster: posters[featured_image] };
+	const still = posters[featured_image];
+	const poster = still && { ...still, src: versioned(still.src), ...(still.small && { small: versioned(still.small) }) };
+	return { url, title, subtitle, featured_image: versioned(featured_image), top, date, language, poster };
 }
 
 /** Cards of a collection, newest first. */
@@ -246,7 +249,7 @@ export function loadDocument(collection, slug) {
 	const { url, layout, title, subtitle, description, html } = doc;
 	const image = shareImage(doc);
 	return {
-		doc: { url, layout, title, subtitle, html, back: collections[doc.collection].list, tags: doc.tags.map(tagLink) },
+		doc: { url, layout, title, subtitle, html: versionedHtml(html), back: collections[doc.collection].list, tags: doc.tags.map(tagLink) },
 		meta: {
 			title: titleWithTechnology(doc),
 			description: String(description).trim().length > 3 ? String(description).trim() : '',
